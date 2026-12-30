@@ -12,9 +12,9 @@ load_dotenv()
 TOKEN = os.getenv("BOT_TOKEN")
 
 if not TOKEN:
-    raise ValueError("❌ Токен не найден! Проверь файл .env")
+    raise ValueError("❌ Токен не найден! Проверь BOT_TOKEN")
 
-print("✅ Токен успешно загружен из .env!")
+print("✅ Токен успешно загружен!")
 
 # Импорт меню
 import menu

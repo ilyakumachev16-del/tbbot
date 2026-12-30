@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: tbbot-menu
+    runtime: python
+    plan: free
+    branch: deploy-render
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -u web.py
+    healthCheckPath: /
+    autoDeployTrigger: off
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.16"
+      - key: BOT_TOKEN
+        sync: false
+      - key: WEBHOOK_SECRET
+        generateValue: true
