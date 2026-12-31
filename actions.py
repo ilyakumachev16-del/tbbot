@@ -19,6 +19,19 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None):
     now = time.time()
     if text == '/start staff' and not role:
         return 'Нет доступа. Попросите администратора добавить вас.', None, None
+    if text.startswith('/start '):
+        token = digest(text.split(' ', 1)[1])
+        invite = links.get(token)
+        if invite and invite.get('role') == 'admin':
+            if (invite['by'] != owner or invite.get('target') != uid or uid == owner
+                    or invite['until'] <= now or invite['venue'] not in venues
+                    or (member and (member['role'] != 'waiter' or member['venue'] != invite['venue']))):
+                return 'Ссылка недействительна или предназначена другому аккаунту.', None, None
+            del links[token]
+            member = staff[uid] = dict(role='admin', venue=invite['venue'],
+                                       name=name, grant=secrets.token_hex(8))
+            return ('Вы администратор • ' + venues[member['venue']]['name'] +
+                    '\nОткройте /admin для управления.', ui.home('admin'), None)
     if text.startswith('/start ') and not role:
         key = digest(text.split(' ', 1)[1])
         link = links.get(key)
@@ -52,7 +65,7 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None):
         return msg, ui.admin_panel(role, request_id), dict(
             step='panel', request_id=request_id, scope=scope, expires=now+1200)
 
-    admin_steps = ('confirm_staff', 'switch', 'create', 'target', 'grant', 'select', 'delete', 'form', 'save', 'category')
+    admin_steps = ('confirm_admins', 'confirm_staff', 'switch', 'create', 'target', 'grant', 'select', 'delete', 'form', 'save', 'category')
 
     def ask(msg, step, buttons=(), **kw):
         rows = [[x] for x in buttons] + [[ui.CANCEL]]
@@ -61,27 +74,72 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None):
     if shared is not None:
         if not manager:
             return done('Недостаточно прав.')
-        if (step != 'panel' or shared.request_id != dialog['request_id']
+        as_admin = shared.request_id < 0
+        if as_admin and role != 'owner':
+            return done('Недостаточно прав.')
+        if (step != 'panel' or abs(shared.request_id) != dialog['request_id']
                 or not 1 <= len(shared.users) <= 10):
-            return admin_done('Выбор устарел. Выберите официантов заново.')
+            return admin_done('Выбор устарел. Выберите сотрудников заново.')
         selected = {}
         for person in shared.users:
             target = str(person.user_id)
-            if person.user_id <= 0 or target in (uid, owner) or target in staff:
+            existing = staff.get(target)
+            if person.user_id <= 0 or target in (uid, owner):
+                continue
+            if existing and not (as_admin and existing['role']=='waiter' and existing['venue']==vid):
                 continue
             full = ' '.join(filter(None, (person.first_name, person.last_name)))
             full = ' '.join(full.split())[:60]
             if person.username:
                 full += f' @{person.username}'
-            selected[target] = full.strip() or 'Официант'
+            selected[target] = full.strip() or ('Администратор' if as_admin else 'Официант')
         if not selected:
             return admin_done('Нет новых сотрудников. Действующие роли и доступы сохранены.')
+        if as_admin:
+            lines = [f'{title} • Назначить администраторами?']
+            for target, label in selected.items():
+                status = ' • повышение' if target in staff else ''
+                lines.append(f'{label} · {target}{status}')
+            if len(selected) != len(shared.users):
+                lines.append('Повторы и недоступные для назначения аккаунты пропущены.')
+            lines.append('Права на изменение меню и управление официантами.')
+            buttons = [ui.GRANT_ADMINS]
+            if len(selected) == 1:
+                buttons.append(ui.LINK_ADMIN)
+                lines.append('Личная ссылка выдаст права только после перехода.')
+            return ask('\n'.join(lines), 'confirm_admins', buttons, selected=selected,
+                       previous={k:staff.get(k) for k in selected})
         lines = [f'{title} • Добавить как официантов?']
         lines.extend(f'{value} · {target}' for target,value in selected.items())
         if len(selected) != len(shared.users):
             lines.append('Повторы и аккаунты с доступом пропущены.')
         lines.append('Они смогут смотреть меню без права редактирования.')
         return ask('\n'.join(lines), 'confirm_staff', [ui.GRANT], selected=selected)
+
+    if text in (ui.GRANT_ADMINS, ui.LINK_ADMIN):
+        if role != 'owner':
+            return done('Недостаточно прав.')
+        if step != 'confirm_admins':
+            return admin_done('Сначала выберите администраторов.')
+        selected = dialog['selected']
+        if any(target == owner or staff.get(target) != dialog['previous'][target]
+               for target in selected):
+            return admin_done('Список сотрудников изменился. Повторите выбор.')
+        if text == ui.LINK_ADMIN and len(selected) != 1:
+            return admin_done('Для персональной ссылки выберите одного человека.')
+        db['links'] = {k:v for k,v in links.items()
+                       if v['until'] > now and v.get('target') not in selected}
+        if text == ui.LINK_ADMIN:
+            target, label = next(iter(selected.items()))
+            code = secrets.token_urlsafe(24)
+            db['links'][digest(code)] = dict(by=uid, venue=vid, until=now+86400,
+                                              role='admin', target=target)
+            return admin_done(f'{title} • Личная ссылка администратора для {label} на 24 часа.\n'
+                              f'https://t.me/{username}?start={code}')
+        for target, label in selected.items():
+            staff[target] = dict(role='admin', name=label, venue=vid, grant=secrets.token_hex(8))
+        return admin_done(f'{title} • Назначено администраторов: {len(selected)}.\n'
+                          f'Доступ уже выдан. Для входа — /admin или https://t.me/{username}?start=staff')
 
     if text == ui.GRANT:
         if not manager:
@@ -158,7 +216,9 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None):
         if not manager or (text in ui.OWNER_ONLY and role != 'owner'):
             return done('Недостаточно прав.')
         if text in ('/admin', ui.ADMIN):
-            return admin_done(f'⚙️ Админ-панель • {title}\nВыберите до 10 официантов в Telegram или пригласите одного по ссылке.')
+            return admin_done(f'⚙️ Админ-панель • {title}\nВыберите действие. Через контакты можно добавить до 10 человек за раз.')
+        if text == ui.PICK_ADMINS:
+            return admin_done('Нажмите кнопку выбора администраторов или назначьте по ID.')
         if text == ui.PICK:
             return admin_done('Нажмите кнопку выбора официантов или создайте одноразовую ссылку.')
         if text == ui.INVITE:
@@ -170,6 +230,10 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None):
         if text == ui.STAFF:
             rows = [f"{v['name']} • {key} • " + ('администратор' if v['role']=='admin' else 'официант')
                     for key,v in staff.items() if v['venue']==vid]
+            if role == 'owner':
+                rows.extend('⏳ Приглашение администратора • ' + v['target']
+                            for v in links.values() if v.get('role')=='admin'
+                            and v['venue']==vid and v['until']>now)
             return admin_done(title + '\n' + ('\n'.join(rows) or 'Пока нет сотрудников.'))
         if text == ui.VENUES:
             return ask('Выберите ресторан по номеру.\n' + '\n'.join(
@@ -205,6 +269,17 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None):
             return admin_done('Проверьте ID и выбранный ресторан.')
         if op == ui.APPOINT and role != 'owner':
             return admin_done('Только владелец назначает администраторов.')
+        pending = [k for k,v in links.items() if v.get('target') == target
+                   and v['venue']==vid and v['until']>now and role=='owner']
+        if op == ui.REVOKE and not person and pending:
+            if step == 'target':
+                return ask(f'{title} • Отменить приглашение администратора {target}?',
+                           'grant', [ui.SAVE], op=op, target=target, previous=None, pending=pending)
+            if text != ui.SAVE or pending != dialog.get('pending'):
+                return admin_done('Приглашение изменилось или действие отменено.')
+            for k in pending:
+                del links[k]
+            return admin_done('Приглашение отозвано.')
         if op == ui.REVOKE and (not person or (person['role'] == 'admin' and role != 'owner')):
             return admin_done('Нет прав на отзыв доступа или сотрудник не найден.')
         if step == 'target':
@@ -213,11 +288,12 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None):
         if text != ui.SAVE or dialog['previous'] != person:
             return admin_done('Отменено. Проверьте текущий список сотрудников.')
         if op == ui.APPOINT:
+            db['links'] = {k:v for k,v in links.items() if v.get('target') != target}
             staff[target] = dict(role='admin', venue=vid, name=(person or {}).get('name','Администратор'),
                                  grant=secrets.token_hex(8))
             return admin_done('Администратор назначен. Попросите его отправить /start.')
         del staff[target]
-        db['links'] = {k:v for k,v in links.items() if v['by'] != target}
+        db['links'] = {k:v for k,v in links.items() if v['by'] != target and v.get('target') != target}
         return admin_done('Доступ отозван.')
 
     if manager and step == 'select':

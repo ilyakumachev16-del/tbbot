@@ -4,13 +4,16 @@ from aiogram.types import ReplyKeyboardMarkup, KeyboardButton, KeyboardButtonReq
 SEARCH, MENU, HELP = '🔍 Поиск блюда', '📋 Меню', '❓ Помощь'
 ADD, EDIT, DELETE = '➕ Добавить блюдо', '✏️ Редактировать блюдо', '🗑 Удалить блюдо'
 STAFF, INVITE, REVOKE = '👥 Сотрудники', '🔗 Пригласить официанта', '🚫 Отозвать доступ'
-APPOINT, VENUES, CREATE = '👑 Назначить администратора', '🏠 Рестораны', '➕ Новый ресторан'
+APPOINT, VENUES, CREATE = '🔢 Назначить по ID', '🏠 Рестораны', '➕ Новый ресторан'
 CANCEL, SAVE, CONFIRM = 'Отмена', 'Сохранить', 'Подтвердить удаление'
 ADMIN = '⚙️ Админ-панель'
 PICK = "👤 Выбрать официантов"
 GRANT = "✅ Добавить официантов"
 MANAGE = (PICK, ADD, EDIT, DELETE, STAFF, INVITE, REVOKE)
-OWNER_ONLY = (APPOINT, VENUES, CREATE)
+PICK_ADMINS = '👑 Выбрать администраторов'
+GRANT_ADMINS = '✅ Назначить администраторами'
+LINK_ADMIN = '🔗 Личная ссылка на 24 часа'
+OWNER_ONLY = (PICK_ADMINS, APPOINT, VENUES, CREATE)
 
 
 def keyboard(rows):
@@ -33,12 +36,14 @@ def admin_panel(role, request_id=1):
         rows.extend([[APPOINT], [VENUES, CREATE]])
     rows.append([HOME])
     panel = keyboard(rows)
-    panel.keyboard.insert(2, [KeyboardButton(
-        text=PICK, request_users=KeyboardButtonRequestUsers(
-            request_id=request_id, user_is_bot=False, max_quantity=10,
+    def picker(label, rid):
+        return KeyboardButton(text=label, request_users=KeyboardButtonRequestUsers(
+            request_id=rid, user_is_bot=False, max_quantity=10,
             request_name=True, request_username=True,
-        )
-    )])
+        ))
+    panel.keyboard.insert(2, [picker(PICK, request_id)])
+    if role == 'owner':
+        panel.keyboard.insert(4, [picker(PICK_ADMINS, -request_id)])
     return panel
 
 
