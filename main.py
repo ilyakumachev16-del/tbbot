@@ -1,20 +1,16 @@
-from aiogram import Bot, Dispatcher, types
+from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
-from aiogram import F
 import asyncio
 import re
-from dotenv import load_dotenv
+
+# ================== ТОКЕН ==================
 import os
+from dotenv import load_dotenv
 
-# ================== ЗАГРУЗКА ТОКЕНА ==================
 load_dotenv()
+TOKEN = os.environ["BOT_TOKEN"]
 
-TOKEN = os.getenv("BOT_TOKEN")
-
-if not TOKEN:
-    raise ValueError("❌ Токен не найден! Проверь BOT_TOKEN")
-
-print("✅ Токен успешно загружен!")
+print("✅ Токен загружен!")
 
 # Импорт меню
 import menu
@@ -23,6 +19,7 @@ bot = Bot(token=TOKEN)
 dp = Dispatcher()
 
 user_suggestions = {}
+
 
 # ================== ПОИСК ==================
 def normalize(text: str) -> str:
@@ -37,6 +34,7 @@ def find_dish(query: str):
 
     query_norm = normalize(query)
 
+    # Точное совпадение
     for dish_name, info in menu.menu_data.items():
         if query_norm == normalize(dish_name):
             return dish_name, info
@@ -80,10 +78,11 @@ async def reply_menu(message: types.Message):
     user_id = message.from_user.id
     text = message.text.strip()
 
+    # Если пользователь ввёл номер
     if text.isdigit():
         num = int(text)
         if user_id in user_suggestions and 1 <= num <= len(user_suggestions[user_id]):
-            chosen = user_suggestions[user_id][num-1]
+            chosen = user_suggestions[user_id][num - 1]
             info = menu.menu_data[chosen]
             await message.answer(
                 f"<b>✅ {chosen}</b>\n\n"
@@ -107,7 +106,10 @@ async def reply_menu(message: types.Message):
     elif result:
         user_suggestions[user_id] = result
         variants = "\n".join([f"{i+1}. {name}" for i, name in enumerate(result)])
-        await message.answer(f"🔍 Найдено несколько вариантов:\n\n{variants}\n\nНапишите номер или полное название.")
+        await message.answer(
+            f"🔍 Найдено несколько вариантов:\n\n{variants}\n\n"
+            f"Напишите номер или полное название."
+        )
     else:
         await message.answer("😔 Блюдо не найдено. Попробуйте написать точнее.")
 
@@ -116,7 +118,7 @@ async def main():
     print(f"🤖 Бот запущен! Загружено блюд: {len(menu.menu_data)}")
     await dp.start_polling(bot)
 
-print("✅ Обработчики зарегистрированы. Ожидание сообщений...")
 
 if __name__ == "__main__":
+    print("✅ Обработчики зарегистрированы. Ожидание сообщений...")
     asyncio.run(main())

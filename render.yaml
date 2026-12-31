@@ -3,11 +3,11 @@ services:
     name: tbbot-menu
     runtime: python
     plan: free
-    branch: deploy-render
+    branch: main
     buildCommand: pip install -r requirements.txt
     startCommand: python -u web.py
     healthCheckPath: /
-    autoDeployTrigger: off
+    autoDeployTrigger: commit
     envVars:
       - key: PYTHON_VERSION
         value: "3.12.16"
@@ -15,3 +15,4 @@ services:
         sync: false
       - key: WEBHOOK_SECRET
         generateValue: true
+
