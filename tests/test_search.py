@@ -58,8 +58,33 @@ class Navigation(unittest.TestCase):
         self.assertEqual(self.send(ui.BACK),second)
         self.assertEqual(self.send(ui.PREV),first)
         self.send(ui.CATEGORIES, '🍕 Пицца · 6',ui.HOME)
-        self.assertIn(ui.ADD,self.buttons)
+        self.assertIn(ui.ADMIN,self.buttons)
+        self.assertNotIn(ui.ADD,self.buttons)
         self.assertEqual(self.db,original)
+
+    def test_admin_navigation(self):
+        self.send('/start')
+        self.assertCountEqual(self.buttons,[ui.MENU,ui.CATEGORIES,ui.HELP,ui.ADMIN])
+        self.assertIn('Админ-панель',self.send(ui.ADMIN))
+        self.assertCountEqual(self.buttons,[*ui.MANAGE,*ui.OWNER_ONLY,ui.HOME])
+        self.send(ui.STAFF)
+        self.assertIn(ui.ADD,self.buttons)
+        self.send(ui.ADD,ui.CANCEL)
+        self.assertIn(ui.ADD,self.buttons)
+        self.send(ui.HOME)
+        self.assertNotIn(ui.ADD,self.buttons)
+        self.send('/admin',ui.ADD,'Суп дня','вода','не указаны','хлеб',ui.SAVE)
+        self.assertIn(ui.ADD,self.buttons)
+        self.uid = '2'
+        self.db['staff']['2'] = dict(venue='1',role='admin')
+        self.send('/start',ui.ADMIN)
+        self.assertCountEqual(self.buttons,[*ui.MANAGE,ui.HOME])
+        self.db['staff']['2']['role'] = 'waiter'
+        self.send('/start')
+        self.assertNotIn(ui.ADMIN,self.buttons)
+        self.assertIn('Недостаточно',self.send(ui.ADMIN))
+        self.assertIn('Недостаточно',self.send('/admin'))
+        self.assertNotIn(ui.ADD,self.buttons)
 
     def test_custom_category(self):
         self.send(ui.ADD,'Суп дня','вода','не указаны','хлеб','🍲 Супы',ui.SAVE)

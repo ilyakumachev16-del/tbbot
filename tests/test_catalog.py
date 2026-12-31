@@ -14,5 +14,8 @@ class MenuTest(unittest.TestCase):
     def test_buttons(self):
         for role in ['waiter', 'admin', 'owner']:
             items = {b.text for row in ui.home(role).keyboard for b in row}
-            self.assertEqual(bool(items.intersection(ui.MANAGE)), role != 'waiter')
-            self.assertEqual(bool(items.intersection(ui.OWNER_ONLY)), role == 'owner')
+            self.assertFalse(items.intersection(ui.MANAGE + ui.OWNER_ONLY))
+            self.assertEqual(ui.ADMIN in items, role != 'waiter')
+            panel = {b.text for row in ui.admin_panel(role).keyboard for b in row}
+            self.assertEqual(bool(panel.intersection(ui.MANAGE)), role != 'waiter')
+            self.assertEqual(bool(panel.intersection(ui.OWNER_ONLY)), role == 'owner')
