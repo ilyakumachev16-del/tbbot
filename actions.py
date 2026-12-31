@@ -1,0 +1,179 @@
+"""One private Telegram message. No network calls here, so conflicts can be retried."""
+import hashlib
+import secrets
+import time
+
+from catalog import FIELDS, LABELS, card, normalize, search
+import controls as ui
+
+
+def digest(code):
+    return hashlib.sha256(code.encode()).hexdigest()
+
+
+def handle(db, uid, owner, text, name, username, dialog):
+    staff, links, venues = db['staff'], db['links'], db['venues']
+    member = staff.get(uid)
+    role = 'owner' if uid == owner else member['role'] if member else None
+    now = time.time()
+    if text.startswith('/start ') and not role:
+        key = digest(text.split(' ', 1)[1])
+        link = links.get(key)
+        if not link or link['until'] <= now:
+            return 'Ссылка недействительна. Попросите новую.', None, None
+        issuer = staff.get(link['by'], {})
+        if link['by'] != owner and (issuer.get('role') != 'admin' or issuer.get('venue') != link['venue']):
+            return 'Приглашение отозвано.', None, None
+        del links[key]
+        member = staff[uid] = dict(role='waiter', name=name, venue=link['venue'])
+        role = 'waiter'
+        text = '/start'
+    if not role:
+        return f'Доступ по приглашению. Ваш Telegram ID — {uid}.', None, None
+
+    vid = db['active'] if role == 'owner' else member['venue']
+    venue = venues[vid]
+    menu = venue['menu']
+    title = venue['name']
+    scope = (vid, role, 'owner' if role == 'owner' else member.get('grant'))
+    if not dialog or dialog['scope'] != scope or dialog['expires'] <= now:
+        dialog = {}
+    step = dialog.get('step')
+    manager = role in ('owner', 'admin')
+
+    def done(msg):
+        return msg, ui.home(role), None
+
+    def ask(msg, step, buttons=(), **kw):
+        rows = [[x] for x in buttons] + [[ui.CANCEL]]
+        return msg, ui.keyboard(rows), dict(step=step, scope=scope, expires=now+1200, **kw)
+
+    if text in ('/start', ui.CANCEL, '/cancel') or text.startswith('/start '):
+        return done(f'{title} • Введите название блюда или выберите действие.')
+    if text in (ui.HELP, '/help'):
+        return done('Введите название блюда. Если предложено несколько вариантов, отправьте номер. '
+                    '/id — ваш ID. /cancel — отменить действие.')
+    if text == ui.MENU:
+        return done(title + '\n' + ('\n'.join(sorted(menu)) or 'Меню пока пустое.'))
+    if text == ui.SEARCH:
+        return done('Введите название блюда.')
+    if text == '/admin' or text in ui.MANAGE + ui.OWNER_ONLY:
+        if not manager or (text in ui.OWNER_ONLY and role != 'owner'):
+            return done('Недостаточно прав.')
+        if text == '/admin':
+            return done(f'Управление • {title}')
+        if text == ui.INVITE:
+            code = secrets.token_urlsafe(24)
+            db['links'] = {k:v for k,v in links.items() if v['until'] > now}
+            db['links'][digest(code)] = dict(by=uid, venue=vid, until=now+86400)
+            return done(f'{title} • Одноразовая ссылка официанта на 24 часа. Передайте лично.\n'
+                        f'https://t.me/{username}?start={code}')
+        if text == ui.STAFF:
+            rows = [f"{v['name']} • {key} • " + ('администратор' if v['role']=='admin' else 'официант')
+                    for key,v in staff.items() if v['venue']==vid]
+            return done(title + '\n' + ('\n'.join(rows) or 'Пока нет сотрудников.'))
+        if text == ui.VENUES:
+            return ask('Выберите ресторан по номеру.\n' + '\n'.join(
+                f"{k}. {v['name']}" for k,v in venues.items()), 'switch')
+        if text == ui.CREATE:
+            return ask('Название нового ресторана с пустым меню?', 'create')
+        if text in (ui.APPOINT, ui.REVOKE):
+            return ask(f'{title} • Введите числовой Telegram ID сотрудника. Его можно узнать через /id.',
+                       'target', op=text)
+        if text == ui.ADD:
+            return ask('Введите название нового блюда.', 'form', old=None, values=[], rev=venue['revision'])
+        return ask('Введите точное название блюда из меню.', 'select', op=text)
+
+    if role == 'owner' and step == 'switch':
+        if text not in venues:
+            return done('Нет такого номера.')
+        db['active'] = text
+        return done('Выбран ресторан «' + venues[text]['name'] + '».')
+    if role == 'owner' and step == 'create':
+        if not 1 <= len(text) <= 64 or '\n' in text or any(
+                v['name'].casefold() == text.casefold() for v in venues.values()):
+            return done('Введите другое название длиной до 64 символов.')
+        key = str(len(venues)+1)
+        venues[key] = dict(name=text, menu={}, revision=0)
+        db['active'] = key
+        return done(f'Создан и выбран ресторан «{text}».')
+    if manager and step in ('target', 'grant'):
+        op = dialog['op']
+        target = text if step == 'target' else dialog['target']
+        person = staff.get(target)
+        if (not target.isascii() or not target.isdecimal() or len(target)>16 or target.startswith('0')
+                or target == owner or (person and person['venue'] != vid)):
+            return done('Проверьте ID и выбранный ресторан.')
+        if op == ui.APPOINT and role != 'owner':
+            return done('Только владелец назначает администраторов.')
+        if op == ui.REVOKE and (not person or (person['role'] == 'admin' and role != 'owner')):
+            return done('Нет прав на отзыв доступа или сотрудник не найден.')
+        if step == 'target':
+            return ask(f"{title} • {op}\nID {target} • {(person or {}).get('name','новый сотрудник')}",
+                       'grant', [ui.SAVE], op=op, target=target, previous=person)
+        if text != ui.SAVE or dialog['previous'] != person:
+            return done('Отменено. Проверьте текущий список сотрудников.')
+        if op == ui.APPOINT:
+            staff[target] = dict(role='admin', venue=vid, name=(person or {}).get('name','Администратор'),
+                                 grant=secrets.token_hex(8))
+            return done('Администратор назначен. Попросите его отправить /start.')
+        del staff[target]
+        db['links'] = {k:v for k,v in links.items() if v['by'] != target}
+        return done('Доступ отозван.')
+
+    if manager and step == 'select':
+        old = next((k for k in menu if normalize(k)==normalize(text)), None)
+        if not old:
+            return done('Блюдо не найдено. Проверьте название в меню.')
+        args = dict(old=old, rev=venue['revision'])
+        if dialog['op'] == ui.DELETE:
+            return ask(f'Удалить «{old}» из меню «{title}»?', 'delete', [ui.CONFIRM], **args)
+        return ask(card(old, menu[old])+'\n\nНовое название или оставьте прежнее.',
+                   'form', ['Оставить'], values=[], **args)
+
+    if manager and step in ('delete','form','save'):
+        old = dialog['old']
+        if dialog['rev'] != venue['revision']:
+            return done('Меню изменилось. Откройте блюдо заново.')
+        if step == 'delete':
+            if text != ui.CONFIRM:
+                return done('Удаление отменено.')
+            del menu[old]
+            venue['revision'] += 1
+            return done(f'Удалено • {old}')
+        values = dialog['values'][:]
+        if step == 'form':
+            index = len(values)
+            if old and text == 'Оставить':
+                text = old if not index else menu[old][FIELDS[index-1]]
+            if not text or len(text) > [100, 800, 350, 350][index] or text.startswith('/'):
+                return done('Поле пустое или слишком длинное. Начните заново.')
+            if not index and (len(normalize(text)) < 2 or '\n' in text or
+                              any(normalize(k)==normalize(text) and k != old for k in menu)):
+                return done('Название уже занято или некорректно.')
+            values.append(text)
+            params = dict(old=old, values=values, rev=dialog['rev'])
+            if len(values) < 4:
+                label = LABELS[len(values)]
+                hint = '\nСейчас: '+menu[old][FIELDS[index]] if old else ''
+                return ask(label + hint, 'form', ['Оставить'] if old else [], **params)
+            return ask(title + '\n' + card(values[0], dict(zip(FIELDS,values[1:]))),
+                       'save', [ui.SAVE], **params)
+        if text != ui.SAVE:
+            return done('Изменения отменены.')
+        if old:
+            del menu[old]
+        menu[values[0]] = dict(zip(FIELDS, values[1:]))
+        venue['revision'] += 1
+        return done('Сохранено • '+values[0])
+
+    if step == 'pick' and text in [str(i+1) for i in range(len(dialog['matches']))]:
+        result = dialog['matches'][int(text)-1]
+        return done(card(result, menu[result]) if result in menu else 'Повторите поиск.')
+    matches = search(menu, text)
+    if len(matches) == 1:
+        return done(card(matches[0], menu[matches[0]]))
+    if matches:
+        return ask('Выберите номер.\n'+'\n'.join(f'{i}. {k}' for i,k in enumerate(matches,1)),
+                   'pick', matches=matches)
+    return done('Блюдо не найдено. Попробуйте другое название.')

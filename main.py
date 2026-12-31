@@ -1,124 +1,70 @@
-from aiogram import Bot, Dispatcher, types, F
-from aiogram.filters import Command
 import asyncio
-import re
-
-# ================== ТОКЕН ==================
 import os
+import time
+
+from aiogram import Bot, Dispatcher, F, types
+from aiogram.enums import ChatType
+from aiogram.types import ReplyKeyboardRemove
 from dotenv import load_dotenv
 
+from actions import handle
+from catalog import pages
+from storage import Sheets, initial
+
 load_dotenv()
-TOKEN = os.environ["BOT_TOKEN"]
-
-print("✅ Токен загружен!")
-
-# Импорт меню
-import menu
-
-bot = Bot(token=TOKEN)
+bot = Bot(os.environ['BOT_TOKEN'])
 dp = Dispatcher()
-
-user_suggestions = {}
-
-
-# ================== ПОИСК ==================
-def normalize(text: str) -> str:
-    text = text.lower()
-    text = re.sub(r'[^а-яa-z0-9\s]', ' ', text)
-    return re.sub(r'\s+', ' ', text).strip()
-
-
-def find_dish(query: str):
-    if not query or len(query.strip()) < 2:
-        return None, []
-
-    query_norm = normalize(query)
-
-    # Точное совпадение
-    for dish_name, info in menu.menu_data.items():
-        if query_norm == normalize(dish_name):
-            return dish_name, info
-
-    matches = []
-    for dish_name, info in menu.menu_data.items():
-        name_norm = normalize(dish_name)
-        score = 0
-
-        if query_norm in name_norm or name_norm in query_norm:
-            score = 140
-        else:
-            common_count = len(set(query_norm.split()) & set(name_norm.split()))
-            if common_count > 0:
-                score = common_count * 35
-                if common_count >= 2:
-                    score += 50
-
-        if score >= 60:
-            matches.append((dish_name, info, score))
-
-    if not matches:
-        return None, []
-
-    matches.sort(key=lambda x: x[2], reverse=True)
-
-    if len(matches) == 1 or matches[0][2] - (matches[1][2] if len(matches) > 1 else 0) > 50:
-        return matches[0][0], matches[0][1]
-    
-    return None, [m[0] for m in matches[:6]]
+owner = os.getenv('OWNER_ID', '').strip()
+url = os.getenv('SHEETS_URL', '').strip()
+key = os.getenv('SHEETS_KEY', '').strip()
+configured = bool(owner or url or key)
+if configured and (not owner.isascii() or not owner.isdecimal() or owner.startswith('0')):
+    raise ValueError('Set OWNER_ID to the numeric Telegram user ID')
+store = Sheets(url, key) if configured else None
+dialogs = {}
+lock = asyncio.Lock()
 
 
-# ================== ОБРАБОТЧИКИ ==================
-@dp.message(Command("start"))
-async def start(message: types.Message):
-    await message.answer("👋 Привет! Напишите название блюда.")
-
-
-@dp.message(F.text)
-async def reply_menu(message: types.Message):
-    user_id = message.from_user.id
+@dp.message(F.chat.type == ChatType.PRIVATE, F.text)
+async def reply(message: types.Message):
+    user = message.from_user
+    if not user or user.is_bot or message.chat.id != user.id:
+        return
+    uid = str(user.id)
     text = message.text.strip()
-
-    # Если пользователь ввёл номер
-    if text.isdigit():
-        num = int(text)
-        if user_id in user_suggestions and 1 <= num <= len(user_suggestions[user_id]):
-            chosen = user_suggestions[user_id][num - 1]
-            info = menu.menu_data[chosen]
-            await message.answer(
-                f"<b>✅ {chosen}</b>\n\n"
-                f"📋 <b>Состав:</b>\n{info['состав']}\n\n"
-                f"⚠️ <b>Аллергены:</b>\n{info['аллергены']}\n\n"
-                f"🔗 <b>Товары-пары:</b>\n{info['пары']}",
-                parse_mode="HTML"
-            )
-            return
-
-    dish_name, result = find_dish(text)
-
-    if dish_name and isinstance(result, dict):
-        await message.answer(
-            f"<b>✅ {dish_name}</b>\n\n"
-            f"📋 <b>Состав:</b>\n{result['состав']}\n\n"
-            f"⚠️ <b>Аллергены:</b>\n{result['аллергены']}\n\n"
-            f"🔗 <b>Товары-пары:</b>\n{result['пары']}",
-            parse_mode="HTML"
-        )
-    elif result:
-        user_suggestions[user_id] = result
-        variants = "\n".join([f"{i+1}. {name}" for i, name in enumerate(result)])
-        await message.answer(
-            f"🔍 Найдено несколько вариантов:\n\n{variants}\n\n"
-            f"Напишите номер или полное название."
-        )
-    else:
-        await message.answer("😔 Блюдо не найдено. Попробуйте написать точнее.")
+    if text == '/id':
+        await message.answer(f'Ваш Telegram ID — {uid}')
+        return
+    async with lock:
+        for stale in [k for k,v in dialogs.items() if v['expires'] <= time.time()]:
+            del dialogs[stale]
+        if store:
+            username = (await bot.me()).username
+            def action(state):
+                return handle(state, uid, owner, text, user.full_name, username, dialogs.get(uid))
+            try:
+                result = await store.apply(uid, message.message_id, action)
+            except Exception:
+                # Do not log request details, private URLs or credentials.
+                print('Google Sheets unavailable. Check deployment and settings.')
+                await message.answer('Не удалось проверить доступ. Повторите запрос позже.')
+                return
+            if result is None:
+                return
+        else:
+            # Keep existing search until the first activation. No writes or admin privileges.
+            db = initial()
+            db['staff'][uid] = dict(role='waiter', venue='1')
+            result = handle(db, uid, '', text, '', '', dialogs.get(uid))
+        answer, keyboard, next_step = result
+        if next_step:
+            dialogs[uid] = next_step
+        else:
+            dialogs.pop(uid, None)
+        for part in pages(answer.splitlines()):
+            await message.answer(part, reply_markup=keyboard or ReplyKeyboardRemove(),
+                                 disable_web_page_preview=True)
 
 
-async def main():
-    print(f"🤖 Бот запущен! Загружено блюд: {len(menu.menu_data)}")
-    await dp.start_polling(bot)
-
-
-if __name__ == "__main__":
-    print("✅ Обработчики зарегистрированы. Ожидание сообщений...")
-    asyncio.run(main())
+if __name__ == '__main__':
+    asyncio.run(dp.start_polling(bot))

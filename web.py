@@ -1,10 +1,11 @@
 """Render entry point. Keep main.py for local polling."""
+import hmac
 import os
 
 from aiohttp import web
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 
-from main import bot, dp
+from main import bot, dp, key
 
 PATH = "/telegram"
 
@@ -16,6 +17,8 @@ async def health(request):
 def create_app():
     url = os.environ["RENDER_EXTERNAL_URL"].rstrip("/")
     secret = os.environ["WEBHOOK_SECRET"]
+    if key and secret:
+        secret = hmac.digest(key.encode(), secret.encode(), "sha256").hex()
     if not url.startswith("https://") or not secret:
         raise RuntimeError("HTTPS URL and WEBHOOK_SECRET required")
 
@@ -34,3 +37,4 @@ def create_app():
 
 if __name__ == "__main__":
     web.run_app(create_app(), host="0.0.0.0", port=int(os.getenv("PORT", "10000")))
+
