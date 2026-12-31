@@ -12,11 +12,13 @@ def digest(code):
     return hashlib.sha256(code.encode()).hexdigest()
 
 
-def handle(db, uid, owner, text, name, username, dialog):
+def handle(db, uid, owner, text, name, username, dialog, shared=None):
     staff, links, venues = db['staff'], db['links'], db['venues']
     member = staff.get(uid)
     role = 'owner' if uid == owner else member['role'] if member else None
     now = time.time()
+    if text == '/start staff' and not role:
+        return 'Нет доступа. Попросите администратора добавить вас.', None, None
     if text.startswith('/start ') and not role:
         key = digest(text.split(' ', 1)[1])
         link = links.get(key)
@@ -46,13 +48,56 @@ def handle(db, uid, owner, text, name, username, dialog):
         return msg, ui.home(role), None
 
     def admin_done(msg):
-        return msg, ui.admin_panel(role), None
+        request_id = secrets.randbelow(2**31 - 1) + 1
+        return msg, ui.admin_panel(role, request_id), dict(
+            step='panel', request_id=request_id, scope=scope, expires=now+1200)
 
-    admin_steps = ('switch', 'create', 'target', 'grant', 'select', 'delete', 'form', 'save', 'category')
+    admin_steps = ('confirm_staff', 'switch', 'create', 'target', 'grant', 'select', 'delete', 'form', 'save', 'category')
 
     def ask(msg, step, buttons=(), **kw):
         rows = [[x] for x in buttons] + [[ui.CANCEL]]
         return msg, ui.keyboard(rows), dict(step=step, scope=scope, expires=now+1200, **kw)
+
+    if shared is not None:
+        if not manager:
+            return done('Недостаточно прав.')
+        if (step != 'panel' or shared.request_id != dialog['request_id']
+                or not 1 <= len(shared.users) <= 10):
+            return admin_done('Выбор устарел. Выберите официантов заново.')
+        selected = {}
+        for person in shared.users:
+            target = str(person.user_id)
+            if person.user_id <= 0 or target in (uid, owner) or target in staff:
+                continue
+            full = ' '.join(filter(None, (person.first_name, person.last_name)))
+            full = ' '.join(full.split())[:60]
+            if person.username:
+                full += f' @{person.username}'
+            selected[target] = full.strip() or 'Официант'
+        if not selected:
+            return admin_done('Нет новых сотрудников. Действующие роли и доступы сохранены.')
+        lines = [f'{title} • Добавить как официантов?']
+        lines.extend(f'{value} · {target}' for target,value in selected.items())
+        if len(selected) != len(shared.users):
+            lines.append('Повторы и аккаунты с доступом пропущены.')
+        lines.append('Они смогут смотреть меню без права редактирования.')
+        return ask('\n'.join(lines), 'confirm_staff', [ui.GRANT], selected=selected)
+
+    if text == ui.GRANT:
+        if not manager:
+            return done('Недостаточно прав.')
+        if step != 'confirm_staff':
+            return admin_done('Сначала выберите официантов.')
+        selected = dialog['selected']
+        if any(target in staff or target in (uid, owner) for target in selected):
+            return admin_done('Список сотрудников изменился. Повторите выбор.')
+        for target, label in selected.items():
+            staff[target] = dict(role='waiter', name=label, venue=vid, grant=secrets.token_hex(8))
+        return admin_done(
+            f'{title} • Добавлено официантов: {len(selected)}.\n'
+            'Доступ уже выдан. Для первого входа отправьте им ссылку на бота. '
+            'Сама ссылка прав не даёт.\n'
+            f'https://t.me/{username}?start=staff')
 
     if text in ('/start', ui.HOME) or text.startswith('/start '):
         return done(f'{title} • Введите название блюда или выберите действие.')
@@ -113,7 +158,9 @@ def handle(db, uid, owner, text, name, username, dialog):
         if not manager or (text in ui.OWNER_ONLY and role != 'owner'):
             return done('Недостаточно прав.')
         if text in ('/admin', ui.ADMIN):
-            return admin_done(f'⚙️ Админ-панель • {title}\nВыберите действие.')
+            return admin_done(f'⚙️ Админ-панель • {title}\nВыберите до 10 официантов в Telegram или пригласите одного по ссылке.')
+        if text == ui.PICK:
+            return admin_done('Нажмите кнопку выбора официантов или создайте одноразовую ссылку.')
         if text == ui.INVITE:
             code = secrets.token_urlsafe(24)
             db['links'] = {k:v for k,v in links.items() if v['until'] > now}

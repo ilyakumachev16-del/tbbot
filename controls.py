@@ -1,5 +1,5 @@
 """Private chat controls. Every action must also be authorized by the handler."""
-from aiogram.types import ReplyKeyboardMarkup, KeyboardButton
+from aiogram.types import ReplyKeyboardMarkup, KeyboardButton, KeyboardButtonRequestUsers
 
 SEARCH, MENU, HELP = '🔍 Поиск блюда', '📋 Меню', '❓ Помощь'
 ADD, EDIT, DELETE = '➕ Добавить блюдо', '✏️ Редактировать блюдо', '🗑 Удалить блюдо'
@@ -7,7 +7,9 @@ STAFF, INVITE, REVOKE = '👥 Сотрудники', '🔗 Пригласить 
 APPOINT, VENUES, CREATE = '👑 Назначить администратора', '🏠 Рестораны', '➕ Новый ресторан'
 CANCEL, SAVE, CONFIRM = 'Отмена', 'Сохранить', 'Подтвердить удаление'
 ADMIN = '⚙️ Админ-панель'
-MANAGE = (ADD, EDIT, DELETE, STAFF, INVITE, REVOKE)
+PICK = "👤 Выбрать официантов"
+GRANT = "✅ Добавить официантов"
+MANAGE = (PICK, ADD, EDIT, DELETE, STAFF, INVITE, REVOKE)
 OWNER_ONLY = (APPOINT, VENUES, CREATE)
 
 
@@ -23,14 +25,21 @@ def home(role):
     return keyboard(rows)
 
 
-def admin_panel(role):
+def admin_panel(role, request_id=1):
     if role not in ('owner', 'admin'):
         return home(role)
     rows = [[ADD, EDIT], [DELETE, STAFF], [INVITE, REVOKE]]
     if role == 'owner':
         rows.extend([[APPOINT], [VENUES, CREATE]])
     rows.append([HOME])
-    return keyboard(rows)
+    panel = keyboard(rows)
+    panel.keyboard.insert(2, [KeyboardButton(
+        text=PICK, request_users=KeyboardButtonRequestUsers(
+            request_id=request_id, user_is_bot=False, max_quantity=10,
+            request_name=True, request_username=True,
+        )
+    )])
+    return panel
 
 
 CATEGORIES, NEXT, PREV, BACK = '🗂 Категории', 'Далее ➡️', '⬅️ Назад', '↩️ К списку'
