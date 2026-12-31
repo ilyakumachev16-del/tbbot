@@ -2,6 +2,7 @@
 import hashlib
 import secrets
 import time
+from aiogram.types import SharedUser, UsersShared
 
 from catalog import FIELDS, LABELS, card, normalize, search, excluded, display
 from categories import GROUPS, category, sections
@@ -12,7 +13,7 @@ def digest(code):
     return hashlib.sha256(code.encode()).hexdigest()
 
 
-def handle(db, uid, owner, text, name, username, dialog, shared=None):
+def handle(db, uid, owner, text, name, username, dialog, shared=None, forwarded=None):
     staff, links, venues = db['staff'], db['links'], db['venues']
     member = staff.get(uid)
     role = 'owner' if uid == owner else member['role'] if member else None
@@ -65,20 +66,69 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None):
         return msg, ui.admin_panel(role, request_id), dict(
             step='panel', request_id=request_id, scope=scope, expires=now+1200)
 
-    admin_steps = ('confirm_admins', 'confirm_staff', 'switch', 'create', 'target', 'grant', 'select', 'delete', 'form', 'save', 'category')
+    admin_steps = ('promote', 'confirm_admins', 'confirm_staff', 'switch', 'create', 'target', 'grant', 'select', 'delete', 'form', 'save', 'category')
 
     def ask(msg, step, buttons=(), **kw):
         rows = [[x] for x in buttons] + [[ui.CANCEL]]
         return msg, ui.keyboard(rows), dict(step=step, scope=scope, expires=now+1200, **kw)
 
+    def promotion_prompt(note=''):
+        rid = secrets.randbelow(2**30-1)+1
+        candidates = [(target, person) for target, person in staff.items()
+                      if person['venue']==vid and person['role']=='waiter' and target != owner]
+        page_size = 8
+        offset = 0
+        if step == 'promote' and text in (ui.PREV,ui.NEXT):
+            offset = max(0,dialog['offset'] + (page_size if text==ui.NEXT else -page_size))
+            if offset >= len(candidates):
+                offset = 0
+        options = {}
+        for target, person in candidates[offset:offset+page_size]:
+            label = ' '.join(person['name'].split())[:36]
+            options[f'⬆️ {label} · {target}'] = (target, person.copy())
+        labels = list(options)
+        if offset:
+            labels.append(ui.PREV)
+        if len(candidates)>offset+page_size:
+            labels.append(ui.NEXT)
+        prompt = (f'{title} • Назначение администратора\n'
+                  'Выберите контакт Telegram или перешлите сюда сообщение самого сотрудника.')
+        if candidates:
+            prompt += '\nДля повышения официанта нажмите его имя ниже.'
+        return note+prompt, ui.promotion_keyboard(rid,labels), dict(
+            step='promote', request_id=rid, options=options, offset=offset,
+            scope=scope, expires=now+1200)
+
+    if forwarded is not None:
+        if role != 'owner' or step != 'promote':
+            return done('Для выбора по пересылке владелец должен сначала отправить /promote.')
+        sender = getattr(forwarded, 'sender_user', None)
+        if not sender or sender.is_bot:
+            return promotion_prompt('Telegram скрыл автора или это не личное сообщение. Выберите по имени или ID.\n')
+        shared = UsersShared(request_id=dialog['request_id'],users=[SharedUser(
+            user_id=sender.id, first_name=sender.first_name, last_name=sender.last_name,
+            username=sender.username)])
+    elif text in ('/promote', ui.PICK_ADMINS):
+        return promotion_prompt() if role=='owner' else done('Недостаточно прав.')
+    elif step == 'promote' and role=='owner' and text in (ui.PREV,ui.NEXT,ui.ONE,ui.MANY):
+        return promotion_prompt()
+    elif step == 'promote' and role=='owner' and text in dialog['options']:
+        target, snapshot = dialog['options'][text]
+        if staff.get(target) != snapshot:
+            return promotion_prompt('Список изменился. Выберите сотрудника заново.\n')
+        shared = UsersShared(request_id=dialog['request_id'],users=[SharedUser(
+            user_id=int(target),first_name=snapshot['name'])])
+
     if shared is not None:
-        if not manager:
+        if not manager or (role!='owner' and shared.request_id < 0):
             return done('Недостаточно прав.')
-        as_admin = shared.request_id < 0
+        as_admin = step == 'promote'
         if as_admin and role != 'owner':
             return done('Недостаточно прав.')
-        if (step != 'panel' or abs(shared.request_id) != dialog['request_id']
-                or not 1 <= len(shared.users) <= 10):
+        valid = {dialog.get('request_id'):10} if step == 'panel' else {}
+        if as_admin:
+            valid = {dialog['request_id']:1, dialog['request_id']+1:10}
+        if not 1 <= len(shared.users) <= valid.get(shared.request_id,0):
             return admin_done('Выбор устарел. Выберите сотрудников заново.')
         selected = {}
         for person in shared.users:
@@ -216,9 +266,8 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None):
         if not manager or (text in ui.OWNER_ONLY and role != 'owner'):
             return done('Недостаточно прав.')
         if text in ('/admin', ui.ADMIN):
-            return admin_done(f'⚙️ Админ-панель • {title}\nВыберите действие. Через контакты можно добавить до 10 человек за раз.')
-        if text == ui.PICK_ADMINS:
-            return admin_done('Нажмите кнопку выбора администраторов или назначьте по ID.')
+            hint = '\nНазначить по сообщению или из списка — /promote.' if role == 'owner' else ''
+            return admin_done(f'⚙️ Админ-панель • {title}\nВыберите действие.' + hint)
         if text == ui.PICK:
             return admin_done('Нажмите кнопку выбора официантов или создайте одноразовую ссылку.')
         if text == ui.INVITE:

@@ -10,6 +10,8 @@ ADMIN = '⚙️ Админ-панель'
 PICK = "👤 Выбрать официантов"
 GRANT = "✅ Добавить официантов"
 MANAGE = (PICK, ADD, EDIT, DELETE, STAFF, INVITE, REVOKE)
+ONE = '👤 Один контакт'
+MANY = '👥 До 10 контактов'
 PICK_ADMINS = '👑 Выбрать администраторов'
 GRANT_ADMINS = '✅ Назначить администраторами'
 LINK_ADMIN = '🔗 Личная ссылка на 24 часа'
@@ -33,18 +35,24 @@ def admin_panel(role, request_id=1):
         return home(role)
     rows = [[ADD, EDIT], [DELETE, STAFF], [INVITE, REVOKE]]
     if role == 'owner':
-        rows.extend([[APPOINT], [VENUES, CREATE]])
+        rows.extend([[PICK_ADMINS], [APPOINT], [VENUES, CREATE]])
     rows.append([HOME])
     panel = keyboard(rows)
-    def picker(label, rid):
-        return KeyboardButton(text=label, request_users=KeyboardButtonRequestUsers(
-            request_id=rid, user_is_bot=False, max_quantity=10,
-            request_name=True, request_username=True,
-        ))
-    panel.keyboard.insert(2, [picker(PICK, request_id)])
-    if role == 'owner':
-        panel.keyboard.insert(4, [picker(PICK_ADMINS, -request_id)])
+    panel.keyboard.insert(2, [picker(PICK, request_id, 10)])
     return panel
+
+
+def picker(label, rid, quantity):
+    return KeyboardButton(text=label, request_users=KeyboardButtonRequestUsers(
+        request_id=rid, user_is_bot=False, max_quantity=quantity,
+        request_name=True, request_username=True,
+    ))
+
+
+def promotion_keyboard(rid, labels):
+    board = keyboard([[label] for label in labels] + [[APPOINT, CANCEL]])
+    board.keyboard.insert(0, [picker(ONE, rid, 1), picker(MANY, rid+1, 10)])
+    return board
 
 
 CATEGORIES, NEXT, PREV, BACK = '🗂 Категории', 'Далее ➡️', '⬅️ Назад', '↩️ К списку'

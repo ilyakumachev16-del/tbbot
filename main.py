@@ -25,13 +25,13 @@ dialogs = {}
 lock = asyncio.Lock()
 
 
-@dp.message(F.chat.type == ChatType.PRIVATE, F.text | F.users_shared)
+@dp.message(F.chat.type == ChatType.PRIVATE, F.text | F.users_shared | F.forward_origin)
 async def reply(message: types.Message):
     user = message.from_user
     if not user or user.is_bot or message.chat.id != user.id:
         return
     uid = str(user.id)
-    text = (message.text or '').strip()
+    text = '' if message.forward_origin else (message.text or '').strip()
     if text == '/id':
         await message.answer(f'Ваш Telegram ID — {uid}')
         return
@@ -42,7 +42,7 @@ async def reply(message: types.Message):
             username = (await bot.me()).username
             def action(state):
                 return handle(state, uid, owner, text, user.full_name, username, dialogs.get(uid),
-                              shared=message.users_shared)
+                              shared=message.users_shared, forwarded=message.forward_origin)
             try:
                 result = await store.apply(uid, message.message_id, action)
             except Exception:
