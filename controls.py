@@ -22,3 +22,10 @@ def home(role):
     if role == 'owner':
         rows.extend([[APPOINT], [VENUES, CREATE]])
     return keyboard(rows)
+
+CATEGORIES, NEXT, PREV, BACK = '🗂 Категории', 'Далее ➡️', '⬅️ Назад', '↩️ К списку'
+HOME = '🏠 Главное меню'
+
+
+def pairs(items):
+    return [items[i:i+2] for i in range(0, len(items), 2)]

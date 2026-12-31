@@ -3,7 +3,8 @@ import hashlib
 import secrets
 import time
 
-from catalog import FIELDS, LABELS, card, normalize, search
+from catalog import FIELDS, LABELS, card, normalize, search, excluded, display
+from categories import GROUPS, category, sections
 import controls as ui
 
 
@@ -48,15 +49,57 @@ def handle(db, uid, owner, text, name, username, dialog):
         rows = [[x] for x in buttons] + [[ui.CANCEL]]
         return msg, ui.keyboard(rows), dict(step=step, scope=scope, expires=now+1200, **kw)
 
-    if text in ('/start', ui.CANCEL, '/cancel') or text.startswith('/start '):
+    if text in ('/start', ui.HOME, ui.CANCEL, '/cancel') or text.startswith('/start '):
         return done(f'{title} • Введите название блюда или выберите действие.')
     if text in (ui.HELP, '/help'):
-        return done('Введите название блюда. Если предложено несколько вариантов, отправьте номер. '
+        return done('Меню → категория → номер блюда. Поиск понимает опечатки и сокращения, например «цез кур». '
                     '/id — ваш ID. /cancel — отменить действие.')
-    if text == ui.MENU:
-        return done(title + '\n' + ('\n'.join(sorted(menu)) or 'Меню пока пустое.'))
+    def view(message, rows, step, **data):
+        return message, ui.keyboard(rows), dict(step=step, scope=scope, expires=now+1200, **data)
+
+    def listings(matches, label, page=0):
+        size = 6
+        count = (len(matches)+size-1)//size
+        page = max(0, min(page, count-1))
+        shown = matches[page*size:(page+1)*size]
+        lines = [f'{label} • {len(matches)}']
+        if count > 1:
+            lines.append(f'Страница {page+1} из {count}')
+        lines.extend(f'{i}. {item}' for i,item in enumerate(shown, 1))
+        lines.append('Выберите номер или введите новый запрос.')
+        numbers = [str(i+1) for i in range(len(shown))]
+        arrows = ([ui.PREV] if page else []) + ([ui.NEXT] if page+1<count else [])
+        rows = [numbers[i:i+3] for i in range(0,len(numbers),3)]
+        if arrows:
+            rows.append(arrows)
+        rows.append([ui.CATEGORIES, ui.HOME])
+        return view('\n'.join(lines), rows, 'pick', matches=matches, label=label,
+                    page=page, shown=shown, rev=venue['revision'])
+
+    if text in (ui.MENU, ui.CATEGORIES, '/menu'):
+        groups = sections(menu)
+        if not groups:
+            return done('Меню пока пустое.')
+        buttons = {f'{label} · {len(items)}':label for label,items in groups.items()}
+        return view(f'{title} • {len(menu)} позиций\nВыберите категорию или напишите название блюда.',
+                    ui.pairs(list(buttons)) + [[ui.SEARCH, ui.HOME]], 'categories', buttons=buttons)
+    if step == 'categories' and text in dialog['buttons']:
+        group = dialog['buttons'][text]
+        items = sections(menu).get(group)
+        return listings(items,group) if items else done('Раздел пуст. Откройте меню заново.')
+    if step in ('pick','detail') and text in (ui.PREV,ui.NEXT,ui.BACK,'1','2','3','4','5','6'):
+        if dialog['rev'] != venue['revision']:
+            return done('Меню изменилось. Повторите поиск.')
+        if text.isdigit():
+            if int(text) > len(dialog['shown']):
+                return listings(dialog['matches'],dialog['label'],dialog['page'])
+            dish = dialog['shown'][int(text)-1]
+            return view(card(dish,menu[dish]), [[ui.BACK,ui.CATEGORIES],[ui.SEARCH,ui.HOME]],
+                        'detail', **{k:dialog[k] for k in ('matches','label','page','shown','rev')})
+        delta = {ui.PREV:-1,ui.NEXT:1,ui.BACK:0}[text]
+        return listings(dialog['matches'],dialog['label'],dialog['page']+delta)
     if text == ui.SEARCH:
-        return done('Введите название блюда.')
+        return done('Введите название или ингредиент. Например, «цез кур», «карбанара» или «что есть с авокадо».')
     if text == '/admin' or text in ui.MANAGE + ui.OWNER_ONLY:
         if not manager or (text in ui.OWNER_ONLY and role != 'owner'):
             return done('Недостаточно прав.')
@@ -131,7 +174,7 @@ def handle(db, uid, owner, text, name, username, dialog):
         return ask(card(old, menu[old])+'\n\nНовое название или оставьте прежнее.',
                    'form', ['Оставить'], values=[], **args)
 
-    if manager and step in ('delete','form','save'):
+    if manager and step in ('delete','form','save','category'):
         old = dialog['old']
         if dialog['rev'] != venue['revision']:
             return done('Меню изменилось. Откройте блюдо заново.')
@@ -155,25 +198,29 @@ def handle(db, uid, owner, text, name, username, dialog):
             params = dict(old=old, values=values, rev=dialog['rev'])
             if len(values) < 4:
                 label = LABELS[len(values)]
-                hint = '\nСейчас: '+menu[old][FIELDS[index]] if old else ''
+                hint = '\nСейчас: '+display(menu[old][FIELDS[index]]) if old else ''
                 return ask(label + hint, 'form', ['Оставить'] if old else [], **params)
-            return ask(title + '\n' + card(values[0], dict(zip(FIELDS,values[1:]))),
-                       'save', [ui.SAVE], **params)
+            group = category(old or values[0],menu[old] if old else {})
+            return view(title+'\n'+card(values[0],dict(zip(FIELDS,values[1:])))+
+                        f'\n\nРаздел • {group}\nСохраните или выберите другой раздел.',
+                        [[ui.SAVE,ui.CANCEL]]+ui.pairs(list(GROUPS)), 'category', group=group, **params)
+        group = dialog['group']
+        if text in GROUPS:
+            return ask(f'{title} • {text}\n'+card(values[0],dict(zip(FIELDS,values[1:]))),
+                       'save',[ui.SAVE],group=text,values=values,old=old,rev=dialog['rev'])
         if text != ui.SAVE:
             return done('Изменения отменены.')
         if old:
             del menu[old]
-        menu[values[0]] = dict(zip(FIELDS, values[1:]))
+        menu[values[0]] = dict(zip(FIELDS, values[1:]), категория=group)
         venue['revision'] += 1
         return done('Сохранено • '+values[0])
 
-    if step == 'pick' and text in [str(i+1) for i in range(len(dialog['matches']))]:
-        result = dialog['matches'][int(text)-1]
-        return done(card(result, menu[result]) if result in menu else 'Повторите поиск.')
+    if excluded(text) and text not in menu:
+        return done('Поиск не подтверждает отсутствие аллергенов. Уточните состав и риск контакта у кухни.')
     matches = search(menu, text)
     if len(matches) == 1:
         return done(card(matches[0], menu[matches[0]]))
     if matches:
-        return ask('Выберите номер.\n'+'\n'.join(f'{i}. {k}' for i,k in enumerate(matches,1)),
-                   'pick', matches=matches)
-    return done('Блюдо не найдено. Попробуйте другое название.')
+        return listings(matches, '🔍 Найдено')
+    return done('Блюдо не найдено. Попробуйте другое название или откройте меню.')
