@@ -7,7 +7,8 @@ from aiogram.enums import ChatType
 from aiogram.types import ReplyKeyboardRemove
 from dotenv import load_dotenv
 
-from actions import handle
+from actions import handle, SupportRequest
+import controls as ui
 from catalog import pages
 from storage import Sheets, initial
 
@@ -22,6 +23,7 @@ if configured and (not owner.isascii() or not owner.isdecimal() or owner.startsw
     raise ValueError('Set OWNER_ID to the numeric Telegram user ID')
 store = Sheets(url, key) if configured else None
 dialogs = {}
+support_sent = {}
 lock = asyncio.Lock()
 
 
@@ -58,6 +60,31 @@ async def reply(message: types.Message):
             db['staff'][uid] = dict(role='waiter', venue='1')
             result = handle(db, uid, '', text, '', '', dialogs.get(uid))
         answer, keyboard, next_step = result
+        if isinstance(answer, SupportRequest):
+            now = time.time()
+            for stale in [k for k,v in support_sent.items() if now - v >= 60]:
+                del support_sent[stale]
+            if uid in support_sent:
+                answer = 'Подождите минуту между обращениями. Затем отправьте сообщение снова.'
+                keyboard = ui.keyboard([[ui.CANCEL]])
+            else:
+                role = {'owner': 'Владелец', 'admin': 'Администратор', 'waiter': 'Официант'}[answer.role]
+                contact = f' (@{user.username})' if user.username else ''
+                notification = (f'💬 Новое обращение в поддержку\n'
+                                f'Ресторан: {answer.venue}\n'
+                                f'От: {user.full_name}{contact}\n'
+                                f'Роль: {role}\nTelegram ID: {uid}\n\n'
+                                f'{answer.text}')
+                try:
+                    await bot.send_message(int(owner), notification, disable_web_page_preview=True)
+                except Exception:
+                    print('Support delivery failed.')
+                    answer = 'Не удалось отправить сообщение. Попробуйте ещё раз или нажмите «Отмена».'
+                    keyboard = ui.keyboard([[ui.CANCEL]])
+                else:
+                    support_sent[uid] = now
+                    answer = '✅ Сообщение отправлено в поддержку.'
+                    next_step = None
         if next_step:
             dialogs[uid] = next_step
         else:

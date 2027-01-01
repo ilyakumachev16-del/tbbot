@@ -2,11 +2,19 @@
 import hashlib
 import secrets
 import time
+from dataclasses import dataclass
 from aiogram.types import SharedUser, UsersShared
 
 from catalog import FIELDS, LABELS, card, normalize, search, excluded, display
 from categories import GROUPS, category, sections
 import controls as ui
+
+
+@dataclass(frozen=True)
+class SupportRequest:
+    text: str
+    venue: str
+    role: str
 
 
 def digest(code):
@@ -71,6 +79,20 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None, forwarded=
     def ask(msg, step, buttons=(), **kw):
         rows = [[x] for x in buttons] + [[ui.CANCEL]]
         return msg, ui.keyboard(rows), dict(step=step, scope=scope, expires=now+1200, **kw)
+
+    if text in (ui.SUPPORT, '❓ Помощь', '/help', '/support'):
+        if not owner:
+            return done('Поддержка пока недоступна.')
+        return ask('💬 Поддержка\nНапишите ваше сообщение одним текстом (до 2000 символов). '
+                   'Оно вместе с вашим именем, Telegram ID и рестораном будет отправлено владельцу. '
+                   'Не указывайте пароли или другие конфиденциальные данные.', 'support')
+    if step == 'support' and text not in (ui.CANCEL, '/cancel', ui.HOME, '/start'):
+        if shared is not None or forwarded is not None or not text or text.startswith('/') or len(text) > 2000:
+            return ask('Отправьте обычное текстовое сообщение до 2000 символов или нажмите «Отмена».', 'support')
+        if not owner:
+            return done('Поддержка пока недоступна.')
+        return SupportRequest(text, title, role), ui.home(role), dict(
+            step='support', scope=scope, expires=now+1200)
 
     def promotion_prompt(note=''):
         rid = secrets.randbelow(2**30-1)+1
@@ -213,9 +235,6 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None, forwarded=
         if manager and step in admin_steps:
             return admin_done('Действие отменено.')
         return done(f'{title} • Введите название блюда или выберите действие.')
-    if text in (ui.HELP, '/help'):
-        return done('Меню → категория → номер блюда. Поиск понимает опечатки и сокращения, например «цез кур». '
-                    '/id — ваш ID. /cancel — отменить действие.')
     def view(message, rows, step, **data):
         return message, ui.keyboard(rows), dict(step=step, scope=scope, expires=now+1200, **data)
 

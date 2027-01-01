@@ -1,7 +1,8 @@
 """Private chat controls. Every action must also be authorized by the handler."""
 from aiogram.types import ReplyKeyboardMarkup, KeyboardButton, KeyboardButtonRequestUsers
 
-SEARCH, MENU, HELP = '🔍 Поиск блюда', '📋 Меню', '❓ Помощь'
+SEARCH, MENU, SUPPORT = '🔍 Поиск блюда', '📋 Меню', '💬 Поддержка'
+HELP = SUPPORT  # compatibility with older callers
 ADD, EDIT, DELETE = '➕ Добавить блюдо', '✏️ Редактировать блюдо', '🗑 Удалить блюдо'
 STAFF, INVITE, REVOKE = '👥 Сотрудники', '🔗 Пригласить официанта', '🚫 Отозвать доступ'
 APPOINT, VENUES, CREATE = '🔢 Назначить по ID', '🏠 Рестораны', '➕ Новый ресторан'
@@ -24,7 +25,7 @@ def keyboard(rows):
 
 
 def home(role):
-    rows = [[MENU, CATEGORIES], [HELP]]
+    rows = [[MENU, CATEGORIES], [SUPPORT]]
     if role in ('owner', 'admin'):
         rows.append([ADMIN])
     return keyboard(rows)
