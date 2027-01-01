@@ -11,7 +11,7 @@ PATH = "/telegram"
 
 
 async def health(request):
-    return web.Response(text="ok", headers={"X-Menu-Version": "1.3.1"})
+    return web.Response(text="ok", headers={"X-Menu-Version": "1.3.2"})
 
 
 def create_app():
