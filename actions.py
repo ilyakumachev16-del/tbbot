@@ -66,7 +66,7 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None, forwarded=
         return msg, ui.admin_panel(role, request_id), dict(
             step='panel', request_id=request_id, scope=scope, expires=now+1200)
 
-    admin_steps = ('promote', 'confirm_admins', 'confirm_staff', 'switch', 'create', 'target', 'grant', 'select', 'delete', 'form', 'save', 'category')
+    admin_steps = ('promote', 'confirm_admins', 'confirm_staff', 'switch', 'create', 'target', 'grant', 'select', 'delete_select', 'delete', 'form', 'save', 'category')
 
     def ask(msg, step, buttons=(), **kw):
         rows = [[x] for x in buttons] + [[ui.CANCEL]]
@@ -238,7 +238,35 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None, forwarded=
         return view('\n'.join(lines), rows, 'pick', matches=matches, label=label,
                     page=page, shown=shown, rev=venue['revision'])
 
-    if text in (ui.MENU, ui.CATEGORIES, '/menu'):
+    def delete_categories():
+        groups = sections(menu)
+        if not groups:
+            return admin_done(f'{title} • Меню пока пустое.')
+        buttons = {f'{label} · {len(items)}': label for label, items in groups.items()}
+        return view(f'{title} • Удаление блюда\nВыберите категорию или введите название.',
+                    ui.pairs(list(buttons)) + [[ui.SEARCH], [ui.CANCEL]], 'delete_select',
+                    groups=buttons, matches=[], rev=venue['revision'])
+
+    def delete_list(matches, label, page=0):
+        size = 6
+        count = (len(matches) + size - 1) // size
+        page = max(0, min(page, count-1))
+        shown = matches[page*size:(page+1)*size]
+        options = {f'{i}. {dish}': dish for i, dish in enumerate(shown, 1)}
+        lines = [f'{title} • Удаление блюда', f'{label} • {len(matches)}']
+        if count > 1:
+            lines.append(f'Страница {page+1} из {count}')
+        lines.append('Нажмите на нужное блюдо. Затем подтвердите удаление.')
+        rows = [[option] for option in options]
+        arrows = ([ui.PREV] if page else []) + ([ui.NEXT] if page+1<count else [])
+        if arrows:
+            rows.append(arrows)
+        rows.extend([[ui.CATEGORIES, ui.SEARCH], [ui.CANCEL]])
+        return view('\n'.join(lines + list(options)), rows, 'delete_select',
+                    matches=shown, all_matches=matches, options=options,
+                    label=label, page=page, rev=venue['revision'])
+
+    if text in (ui.MENU, ui.CATEGORIES, '/menu') and not (manager and step == 'delete_select' and text == ui.CATEGORIES):
         groups = sections(menu)
         if not groups:
             return done('Меню пока пустое.')
@@ -260,7 +288,7 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None, forwarded=
                         'detail', **{k:dialog[k] for k in ('matches','label','page','shown','rev')})
         delta = {ui.PREV:-1,ui.NEXT:1,ui.BACK:0}[text]
         return listings(dialog['matches'],dialog['label'],dialog['page']+delta)
-    if text == ui.SEARCH:
+    if text == ui.SEARCH and not (manager and step == 'delete_select'):
         return done('Введите название или ингредиент. Например, «цез кур», «карбанара» или «что есть с авокадо».')
     if text in ('/admin', ui.ADMIN) or text in ui.MANAGE + ui.OWNER_ONLY:
         if not manager or (text in ui.OWNER_ONLY and role != 'owner'):
@@ -294,6 +322,8 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None, forwarded=
                        'target', op=text)
         if text == ui.ADD:
             return ask('Введите название нового блюда.', 'form', old=None, values=[], rev=venue['revision'])
+        if text == ui.DELETE:
+            return delete_categories()
         return ask('Введите точное название блюда из меню.', 'select', op=text)
 
     if role == 'owner' and step == 'switch':
@@ -345,6 +375,47 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None, forwarded=
         db['links'] = {k:v for k,v in links.items() if v['by'] != target and v.get('target') != target}
         return admin_done('Доступ отозван.')
 
+    if text == ui.CONFIRM and step != 'delete':
+        return (admin_done('Подтверждение устарело. Начните удаление заново через админ-панель.')
+                if manager else done('Недостаточно прав.'))
+
+    if manager and step == 'delete_select':
+        if dialog['rev'] != venue['revision']:
+            return admin_done('Меню изменилось. Начните удаление заново.')
+        if text == ui.CATEGORIES:
+            return delete_categories()
+        if text == ui.SEARCH:
+            return view(f'{title} • Введите название блюда для удаления.',
+                        [[ui.CATEGORIES], [ui.CANCEL]], 'delete_select',
+                        matches=[], rev=venue['revision'])
+        if text in dialog.get('groups', {}):
+            group = dialog['groups'][text]
+            return delete_list(sections(menu)[group], group)
+        if text in (ui.PREV, ui.NEXT) and 'all_matches' in dialog:
+            delta = -1 if text == ui.PREV else 1
+            return delete_list(dialog['all_matches'], dialog['label'], dialog['page'] + delta)
+        query = normalize(text)
+        exact = [dish for dish in menu if normalize(dish) == query]
+        if text in dialog.get('options', {}):
+            old = dialog['options'][text]
+        elif text in menu:
+            old = text
+        elif len(exact) == 1:
+            old = exact[0]
+        elif text.isascii() and text.isdecimal() and 1 <= int(text) <= len(dialog['matches']):
+            old = dialog['matches'][int(text)-1]
+        else:
+            # Search only names: an ingredient match must not suggest unrelated dishes for deletion.
+            candidates = exact or ([dish for dish in menu if query in normalize(dish)] if len(query) >= 2 else [])
+            if not candidates and len(query) >= 2:
+                candidates = search({dish: {'состав': ''} for dish in menu}, text)
+            if not candidates:
+                return view(f'{title} • Блюдо не найдено. Введите другое название или выберите категорию.',
+                            [[ui.CATEGORIES], [ui.CANCEL]], 'delete_select', matches=[], rev=venue['revision'])
+            return delete_list(candidates, 'Результаты поиска')
+        return ask(f'Удалить «{old}» из меню «{title}»?', 'delete', [ui.CONFIRM],
+                   old=old, rev=venue['revision'])
+
     if manager and step == 'select':
         old = next((k for k in menu if normalize(k)==normalize(text)), None)
         if not old:
@@ -360,6 +431,8 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None, forwarded=
         if dialog['rev'] != venue['revision']:
             return admin_done('Меню изменилось. Откройте блюдо заново.')
         if step == 'delete':
+            if old not in menu:
+                return admin_done('Блюдо уже отсутствует. Откройте меню заново.')
             if text != ui.CONFIRM:
                 return admin_done('Удаление отменено.')
             del menu[old]
