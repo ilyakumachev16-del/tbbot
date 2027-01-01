@@ -50,7 +50,7 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None, forwarded=
         if link['by'] != owner and (issuer.get('role') != 'admin' or issuer.get('venue') != link['venue']):
             return 'Приглашение отозвано.', None, None
         del links[key]
-        member = staff[uid] = dict(role='waiter', name=name, venue=link['venue'])
+        member = staff[uid] = dict(role='waiter', name=name, venue=link['venue'], grant=secrets.token_hex(8))
         role = 'waiter'
         text = '/start'
     if not role:

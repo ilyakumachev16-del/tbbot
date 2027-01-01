@@ -11,7 +11,7 @@ PATH = "/telegram"
 
 
 async def health(request):
-    return web.Response(text="ok", headers={"X-Menu-Version": "1.3.3"})
+    return web.Response(text="ok", headers={"X-Menu-Version": "1.3.4"})
 
 
 def create_app():
@@ -24,7 +24,7 @@ def create_app():
 
     async def register(app):
         await bot.set_webhook(url + PATH, secret_token=secret,
-                              allowed_updates=["message"], max_connections=1)
+                              allowed_updates=["message", "callback_query"], max_connections=1)
 
     app = web.Application()
     app.router.add_get("/", health)
