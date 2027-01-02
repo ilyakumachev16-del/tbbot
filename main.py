@@ -1,17 +1,20 @@
 import asyncio
 import os
 import time
+from io import BytesIO
+from pathlib import PurePath
 
 from aiogram import Bot, Dispatcher, F, types
 from aiogram.enums import ChatType
-from aiogram.types import ReplyKeyboardRemove, InlineKeyboardMarkup, InlineKeyboardButton, ForceReply
+from aiogram.types import ReplyKeyboardRemove, InlineKeyboardMarkup, InlineKeyboardButton, ForceReply, BufferedInputFile
 from dotenv import load_dotenv
 
-from actions import handle, SupportRequest
+from actions import handle, SupportRequest, ImportTemplates, import_access
 import controls as ui
 from catalog import pages
 from storage import Sheets, initial
 import support
+import menu_import
 
 load_dotenv()
 bot = Bot(os.environ['BOT_TOKEN'])
@@ -103,6 +106,60 @@ async def finish_support_reply(message, text, pending):
     await message.answer('✅ Ответ отправлен сотруднику.', reply_markup=ui.home('owner'))
 
 
+@dp.message(F.chat.type == ChatType.PRIVATE, F.document)
+async def import_document(message: types.Message):
+    user = message.from_user
+    if not user or user.is_bot or message.chat.id != user.id:
+        return
+    uid = str(user.id)
+    async with lock:
+        if uid == owner and uid in support_replies:
+            await message.answer('Для ответа поддержке нужен текст. Отправьте /cancel для отмены.')
+            return
+        if not store or not owner:
+            await message.answer('Импорт меню недоступен.')
+            return
+        dialog = dialogs.get(uid)
+        try:
+            snapshot = await store.request('read')
+            state = initial() if snapshot['version'] == 0 else snapshot['state']
+            if not import_access(state, uid, owner, dialog):
+                await message.answer('Для импорта владелец или администратор должен открыть «Импорт меню».')
+                return
+            doc = message.document
+            filename = doc.file_name or ''
+            parsed, error = None, None
+            try:
+                if PurePath(filename).suffix.lower() not in ('.xlsx', '.docx'):
+                    raise menu_import.ImportErrorMessage('Пришлите файл .xlsx или .docx.')
+                if doc.file_size is None or not 0 < doc.file_size <= menu_import.MAX_FILE:
+                    raise menu_import.ImportErrorMessage('Размер файла должен быть известен и не более 2 МБ.')
+                stream = BytesIO()
+                await bot.download(doc, destination=stream, timeout=15)
+                parsed = await asyncio.to_thread(menu_import.parse, filename, stream.getvalue())
+            except menu_import.ImportErrorMessage as exc:
+                error = str(exc)
+            except Exception:
+                error = 'Не удалось скачать файл. Попробуйте отправить его ещё раз.'
+            def action(db):
+                return handle(db, uid, owner, '', user.full_name, '', dialog,
+                              document=True, imported=parsed, import_error=error)
+            result = await store.apply(uid, message.message_id, action)
+        except Exception:
+            await message.answer('Не удалось проверить доступ или прочитать меню. Повторите запрос позже.')
+            return
+        if result is None:
+            return
+        answer, keyboard, next_step = result
+        if next_step:
+            dialogs[uid] = next_step
+        else:
+            dialogs.pop(uid, None)
+        for part in pages(answer.splitlines()):
+            await message.answer(part, reply_markup=keyboard or ReplyKeyboardRemove(),
+                                 disable_web_page_preview=True)
+
+
 @dp.message(F.chat.type == ChatType.PRIVATE, F.text | F.users_shared | F.forward_origin)
 async def reply(message: types.Message):
     user = message.from_user
@@ -146,6 +203,13 @@ async def reply(message: types.Message):
             db['staff'][uid] = dict(role='waiter', venue='1')
             result = handle(db, uid, '', text, '', '', dialogs.get(uid))
         answer, keyboard, next_step = result
+        if isinstance(answer, ImportTemplates):
+            try:
+                for filename, data in await asyncio.to_thread(menu_import.templates):
+                    await message.answer_document(BufferedInputFile(data, filename=filename))
+                answer = answer.text
+            except Exception:
+                answer = 'Не удалось отправить шаблоны. Нажмите кнопку ещё раз.'
         if isinstance(answer, SupportRequest):
             now = time.time()
             for stale in [k for k,v in support_sent.items() if now - v >= 60]:
@@ -185,3 +249,4 @@ async def reply(message: types.Message):
 
 if __name__ == '__main__':
     asyncio.run(dp.start_polling(bot))
+

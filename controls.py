@@ -8,9 +8,12 @@ STAFF, INVITE, REVOKE = '👥 Сотрудники', '🔗 Пригласить 
 APPOINT, VENUES, CREATE = '🔢 Назначить по ID', '🏠 Рестораны', '➕ Новый ресторан'
 CANCEL, SAVE, CONFIRM = 'Отмена', 'Сохранить', 'Подтвердить удаление'
 ADMIN = '⚙️ Админ-панель'
+IMPORT = '📥 Импорт меню'
+IMPORT_SAVE = '✅ Импортировать все'
+IMPORT_TEMPLATE = '📄 Шаблоны Excel и Word'
 PICK = "👤 Выбрать официантов"
 GRANT = "✅ Добавить официантов"
-MANAGE = (PICK, ADD, EDIT, DELETE, STAFF, INVITE, REVOKE)
+MANAGE = (PICK, ADD, EDIT, DELETE, STAFF, INVITE, REVOKE, IMPORT)
 ONE = '👤 Один контакт'
 MANY = '👥 До 10 контактов'
 PICK_ADMINS = '👑 Выбрать администраторов'
@@ -34,7 +37,7 @@ def home(role):
 def admin_panel(role, request_id=1):
     if role not in ('owner', 'admin'):
         return home(role)
-    rows = [[ADD, EDIT], [DELETE, STAFF], [INVITE, REVOKE]]
+    rows = [[ADD, EDIT], [DELETE, STAFF], [INVITE, REVOKE], [IMPORT]]
     if role == 'owner':
         rows.extend([[PICK_ADMINS], [APPOINT], [VENUES, CREATE]])
     rows.append([HOME])
@@ -62,3 +65,4 @@ HOME = '🏠 Главное меню'
 
 def pairs(items):
     return [items[i:i+2] for i in range(0, len(items), 2)]
+

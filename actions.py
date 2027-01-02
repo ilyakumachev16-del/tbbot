@@ -17,11 +17,28 @@ class SupportRequest:
     role: str
 
 
+@dataclass(frozen=True)
+class ImportTemplates:
+    text: str
+
+
+def import_access(db, uid, owner, dialog):
+    if not owner or not dialog or dialog.get('step') not in ('import_file', 'import_preview'):
+        return False
+    member = db['staff'].get(uid, {})
+    role = 'owner' if uid == owner else member.get('role')
+    vid = db['active'] if role == 'owner' else member.get('venue')
+    scope = (vid, role, 'owner' if role == 'owner' else member.get('grant'))
+    return (role in ('owner', 'admin') and vid in db['venues']
+            and dialog['scope'] == scope and dialog['expires'] > time.time()
+            and dialog['rev'] == db['venues'][vid]['revision'])
+
+
 def digest(code):
     return hashlib.sha256(code.encode()).hexdigest()
 
 
-def handle(db, uid, owner, text, name, username, dialog, shared=None, forwarded=None):
+def handle(db, uid, owner, text, name, username, dialog, shared=None, forwarded=None, document=False, imported=None, import_error=None):
     staff, links, venues = db['staff'], db['links'], db['venues']
     member = staff.get(uid)
     role = 'owner' if uid == owner else member['role'] if member else None
@@ -74,11 +91,79 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None, forwarded=
         return msg, ui.admin_panel(role, request_id), dict(
             step='panel', request_id=request_id, scope=scope, expires=now+1200)
 
-    admin_steps = ('promote', 'confirm_admins', 'confirm_staff', 'switch', 'create', 'target', 'grant', 'select', 'delete_select', 'delete', 'form', 'save', 'category')
+    admin_steps = ('promote', 'confirm_admins', 'confirm_staff', 'switch', 'create', 'target', 'grant', 'select', 'delete_select', 'delete', 'form', 'save', 'category', 'import_file', 'import_preview')
 
     def ask(msg, step, buttons=(), **kw):
         rows = [[x] for x in buttons] + [[ui.CANCEL]]
         return msg, ui.keyboard(rows), dict(step=step, scope=scope, expires=now+1200, **kw)
+
+    def import_prompt(note=''):
+        return ask(note + f'{title} • Импорт меню\n'
+                   'Пришлите Excel (.xlsx) или Word (.docx) как файл, до 2 МБ и 200 блюд.\n'
+                   'Таблица: Название | Состав | Аллергены | Товары-пары | Категория.\n'
+                   'В Word также можно использовать карточки с полями «Название:», «Состав:» и т. д.\n'
+                   'Название и состав обязательны. Существующие блюда не изменяются. '
+                   'Пустые аллергены отмечаются как неизвестные. После просмотра подтвердите импорт.',
+                   'import_file', [ui.IMPORT_TEMPLATE], rev=venue['revision'])
+
+    def import_preview(new, skipped, page=0):
+        names = list(new)
+        page = max(0, min(page, len(names)-1))
+        dish = names[page]
+        unknown = sum(v['аллергены'] == 'Не указаны — уточните у кухни' for v in new.values())
+        msg = (f'{title} • Предпросмотр импорта\n'
+               f'Новых: {len(new)}. Уже в меню (пропущены): {skipped}.\n'
+               f'Без данных об аллергенах: {unknown}.\n'
+               f'Карточка {page+1} из {len(names)}\n\n'
+               + card(dish, new[dish]) + '\n\nКатегория: ' + new[dish]['категория'] +
+               '\n\nПроверьте состав и аллергены перед импортом всех новых блюд.')
+        arrows = ([ui.PREV] if page else []) + ([ui.NEXT] if page+1 < len(names) else [])
+        rows = [arrows] if arrows else []
+        rows.extend([[ui.IMPORT_SAVE], [ui.CANCEL]])
+        return msg, ui.keyboard(rows), dict(step='import_preview', scope=scope, expires=now+1200,
+                                            rev=venue['revision'], new=new, skipped=skipped, page=page)
+
+    if document:
+        if not manager:
+            return done('Недостаточно прав для импорта меню.')
+        if not import_access(db, uid, owner, dialog):
+            return admin_done('Откройте «Импорт меню» заново в админ-панели.')
+        if import_error:
+            return import_prompt(import_error + '\n\n')
+        existing = {normalize(dish) for dish in menu}
+        new = {name: details for name, details in (imported or {}).items() if normalize(name) not in existing}
+        skipped = len(imported or {}) - len(new)
+        if not new:
+            return admin_done(f'Новых блюд нет. Уже в меню: {skipped}. Ничего не изменено.')
+        return import_preview(new, skipped)
+
+    if text in (ui.IMPORT, '/import'):
+        return import_prompt() if manager and owner else done('Недостаточно прав.')
+
+    if text == ui.IMPORT_TEMPLATE:
+        if not manager or not import_access(db, uid, owner, dialog):
+            return done('Откройте «Импорт меню» в админ-панели.')
+        msg, keyboard, next_step = import_prompt()
+        return ImportTemplates(msg), keyboard, next_step
+
+    if text == ui.IMPORT_SAVE:
+        if not manager:
+            return done('Недостаточно прав.')
+        if step != 'import_preview' or not import_access(db, uid, owner, dialog):
+            return admin_done('Подтверждение устарело. Загрузите файл заново.')
+        existing = {normalize(dish) for dish in menu}
+        if any(normalize(dish) in existing for dish in dialog['new']):
+            return admin_done('Меню изменилось. Загрузите файл заново.')
+        menu.update(dialog['new'])
+        venue['revision'] += 1
+        return admin_done(f'✅ {title} • Импорт завершён. Добавлено: {len(dialog["new"])}. '
+                          f'Пропущено: {dialog["skipped"]}.')
+
+    if manager and step == 'import_preview' and text in (ui.PREV, ui.NEXT):
+        if not import_access(db, uid, owner, dialog):
+            return admin_done('Меню изменилось. Загрузите файл заново.')
+        return import_preview(dialog['new'], dialog['skipped'],
+                              dialog['page'] + (1 if text == ui.NEXT else -1))
 
     if text in (ui.SUPPORT, '❓ Помощь', '/help', '/support'):
         if not owner:
@@ -489,6 +574,13 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None, forwarded=
         venue['revision'] += 1
         return admin_done('Сохранено • '+values[0])
 
+    if manager and step == 'import_file':
+        return import_prompt('Пришлите файл .xlsx или .docx.\n\n')
+    if manager and step == 'import_preview':
+        if not import_access(db, uid, owner, dialog):
+            return admin_done('Меню изменилось. Загрузите файл заново.')
+        return import_preview(dialog['new'], dialog['skipped'], dialog['page'])
+
     if excluded(text) and text not in menu:
         return done('Поиск не подтверждает отсутствие аллергенов. Уточните состав и риск контакта у кухни.')
     matches = search(menu, text)
@@ -497,3 +589,4 @@ def handle(db, uid, owner, text, name, username, dialog, shared=None, forwarded=
     if matches:
         return listings(matches, '🔍 Найдено')
     return done('Блюдо не найдено. Попробуйте другое название или откройте меню.')
+

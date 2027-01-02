@@ -11,7 +11,7 @@ PATH = "/telegram"
 
 
 async def health(request):
-    return web.Response(text="ok", headers={"X-Menu-Version": "1.3.4"})
+    return web.Response(text="ok", headers={"X-Menu-Version": "1.4.0"})
 
 
 def create_app():
@@ -37,4 +37,5 @@ def create_app():
 
 if __name__ == "__main__":
     web.run_app(create_app(), host="0.0.0.0", port=int(os.getenv("PORT", "10000")))
+
 
